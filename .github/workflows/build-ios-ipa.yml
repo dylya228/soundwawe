@@ -1,0 +1,97 @@
+name: Build SoundWave iOS (.ipa)
+
+on:
+  workflow_dispatch:
+    inputs:
+      default_server_url:
+        description: 'URL сервера SoundWave (например http://192.168.31.145:3845 или https://your-app.onrender.com)'
+        required: false
+        default: 'http://192.168.31.145:3845'
+  push:
+    branches: [main, master]
+
+jobs:
+  build-ios-ipa:
+    name: Build Unsigned iOS IPA (for Sideloadly / AltStore)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (with macOS native binaries)
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      - name: Generate App Icons (including 1024x1024 iOS icon)
+        run: node scripts/generate-icons.js
+
+      - name: Build web frontend bundle
+        env:
+          VITE_DEFAULT_SERVER_URL: ${{ github.event.inputs.default_server_url || 'http://192.168.31.145:3845' }}
+        run: npm run build
+
+      - name: Prepare Capacitor iOS project
+        run: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          node scripts/configure-ios.js
+          npx cap sync ios
+
+      - name: Install CocoaPods dependencies (if Podfile exists)
+        run: |
+          if [ -f "ios/App/Podfile" ]; then
+            cd ios/App && pod install
+          fi
+
+      - name: Build iOS App (Release, Unsigned)
+        run: |
+          cd ios/App
+          if [ -d "App.xcworkspace" ]; then
+            xcodebuild -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              AD_HOC_CODE_SIGNING_ALLOWED=NO \
+              build
+          else
+            xcodebuild -project App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              AD_HOC_CODE_SIGNING_ALLOWED=NO \
+              build
+          fi
+
+      - name: Package SoundWave-iOS.ipa
+        run: |
+          APP_PATH=$(find ios/App/build -name "App.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "App.app not found!"
+            exit 1
+          fi
+          mkdir -p ipa_out/Payload
+          cp -R "$APP_PATH" ipa_out/Payload/SoundWave.app
+          cd ipa_out
+          zip -r ../SoundWave-iOS.ipa Payload
+          ls -lh ../SoundWave-iOS.ipa
+
+      - name: Upload SoundWave-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundWave-iOS-IPA
+          path: SoundWave-iOS.ipa
+          retention-days: 30
